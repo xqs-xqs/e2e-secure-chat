@@ -1,0 +1,151 @@
+"""
+COMP5355 - End-to-End Encrypted Chat Demo
+==========================================
+server.py  ·  运行方式: python3 server.py
+
+服务器只负责「转发」消息，无法解密内容（端到端加密的核心）。
+支持多房间：客户端连接时告知用户名，服务器广播给同房间其他人。
+"""
+
+import socket
+import threading
+import json
+
+# 带长度前缀的消息收发（防粘包）复用共享网络模块
+# 兼容两种导入方式：作为包导入 或 直接运行
+try:
+    from .net_utils import send_msg, recv_msg
+except ImportError:
+    from net_utils import send_msg, recv_msg
+
+HOST = '0.0.0.0'
+PORT = 9999
+
+
+# ─────────────────────────────────────────────
+# 服务器核心逻辑
+# ─────────────────────────────────────────────
+
+# clients = { conn: {"name": str, "pubkey": str} }
+clients: dict = {}
+clients_lock = threading.Lock()
+
+
+def broadcast(sender_conn, message: dict):
+    """将消息广播给除发送者外的所有客户端"""
+    data = json.dumps(message, ensure_ascii=False).encode()
+    with clients_lock:
+        targets = [c for c in clients if c != sender_conn]
+    for conn in targets:
+        try:
+            send_msg(conn, data)
+        except Exception:
+            pass
+
+
+def broadcast_user_list():
+    """广播当前在线用户列表（含公钥），供客户端做密钥交换"""
+    with clients_lock:
+        user_list = [
+            {"name": info["name"], "pubkey": info["pubkey"]}
+            for info in clients.values()
+        ]
+    msg = {"type": "user_list", "users": user_list}
+    data = json.dumps(msg, ensure_ascii=False).encode()
+    with clients_lock:
+        all_conns = list(clients.keys())
+    for conn in all_conns:
+        try:
+            send_msg(conn, data)
+        except Exception:
+            pass
+
+
+def handle_client(conn: socket.socket, addr):
+    print(f"[+] 新连接: {addr}")
+    name = None
+    try:
+        # ── 第一步：接收注册包（用户名 + RSA公钥）──
+        raw = recv_msg(conn)
+        if raw is None:
+            return
+        reg = json.loads(raw.decode())
+        assert reg["type"] == "register"
+        name = reg["name"]
+        pubkey_pem = reg["pubkey"]   # PEM 字符串
+
+        with clients_lock:
+            clients[conn] = {"name": name, "pubkey": pubkey_pem}
+
+        print(f"[+] 用户注册: {name}")
+
+        # 通知所有人更新用户列表（含新用户公钥）
+        broadcast_user_list()
+
+        # 广播系统消息："xxx 加入了聊天室"
+        broadcast(conn, {
+            "type": "system",
+            "text": f"🔐 {name} 加入了聊天室"
+        })
+
+        # ── 第二步：持续转发消息 ──
+        while True:
+            raw = recv_msg(conn)
+            if raw is None:
+                break
+            msg = json.loads(raw.decode())
+
+            # 服务器只看 type 和 to，不看加密内容
+            if msg["type"] == "chat":
+                target_name = msg.get("to")          # 点对点目标
+                # 找到目标连接并单独发送，或广播
+                with clients_lock:
+                    targets = {
+                        c: info for c, info in clients.items()
+                        if c != conn and (
+                            target_name is None or info["name"] == target_name
+                        )
+                    }
+                data_out = json.dumps(msg, ensure_ascii=False).encode()
+                for c in targets:
+                    try:
+                        send_msg(c, data_out)
+                    except Exception:
+                        pass
+
+    except Exception as e:
+        print(f"[!] 异常 ({name or addr}): {e}")
+    finally:
+        with clients_lock:
+            clients.pop(conn, None)
+        conn.close()
+        if name:
+            print(f"[-] 用户离线: {name}")
+            broadcast_user_list()
+            broadcast(None, {
+                "type": "system",
+                "text": f"👋 {name} 离开了聊天室"
+            })
+
+
+def main():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((HOST, PORT))
+    server.listen(10)
+    print(f"[*] 服务器启动，监听 {HOST}:{PORT}")
+    print("[*] 等待客户端连接... (Ctrl+C 退出)\n")
+
+    try:
+        while True:
+            conn, addr = server.accept()
+            t = threading.Thread(target=handle_client, args=(conn, addr), daemon=True)
+            t.start()
+    except KeyboardInterrupt:
+        print("\n[*] 服务器关闭")
+    finally:
+        server.close()
+
+
+if __name__ == '__main__':
+    main()
