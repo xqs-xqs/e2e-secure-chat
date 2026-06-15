@@ -9,7 +9,7 @@ net_utils.py — 共享网络收发工具模块
 
 协议：每条消息 = 4 字节大端长度前缀 + 对应字节数的数据本体（防粘包）。
 """
-
+# 实现 Python 数组与字节相互转换的标准库
 import struct
 from typing import Optional
 
@@ -35,6 +35,8 @@ def recv_msg(sock) -> Optional[bytes]:
 def _recv_exact(sock, n: int) -> Optional[bytes]:
     """精确读取 n 字节；连接中途关闭则返回 None"""
     buf = b''
+    # TCP 面向流的特性，sock.recv(k) 一次最多拿 k 字节
+    # 通过 while 强制确保最终能收集够 k 个字节
     while len(buf) < n:
         chunk = sock.recv(n - len(buf))
         if not chunk:
