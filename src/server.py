@@ -1,5 +1,5 @@
 """
-COMP5355 - End-to-End Encrypted Chat Demo
+End-to-End Encrypted Chat Demo
 ==========================================
 server.py  ·  运行方式: python3 server.py
 
@@ -18,6 +18,7 @@ try:
 except ImportError:
     from net_utils import send_msg, recv_msg
 
+# 绑定到本机所有网络接口
 HOST = '0.0.0.0'
 PORT = 9999
 
@@ -34,8 +35,10 @@ clients_lock = threading.Lock()
 def broadcast(sender_conn, message: dict):
     """将消息广播给除发送者外的所有客户端"""
     data = json.dumps(message, ensure_ascii=False).encode()
+    # 先在锁里只做快照、出锁再发，防止握锁发导致其它队列不必要的等待
     with clients_lock:
         targets = [c for c in clients if c != sender_conn]
+    # 广播发送消息，因为网络很脆弱，发不通就跳过
     for conn in targets:
         try:
             send_msg(conn, data)
@@ -62,6 +65,14 @@ def broadcast_user_list():
 
 
 def handle_client(conn: socket.socket, addr):
+    """
+    负责管理单个客户端从上线到下线的完整生命周期。
+    
+    工作流程：
+    1. 接收并验证客户端的注册信息（用户名 + RSA公钥），将其登记入库。
+    2. 开启死循环，持续监听该客户端发来的消息，并根据收件人地址进行私聊或群聊的路由转发。
+    3. 无论正常退出还是网络异常断开，负责清理该用户的在线状态，并通知全服。
+    """
     print(f"[+] 新连接: {addr}")
     name = None
     try:
@@ -70,7 +81,7 @@ def handle_client(conn: socket.socket, addr):
         if raw is None:
             return
         reg = json.loads(raw.decode())
-        assert reg["type"] == "register"
+        assert reg["type"] == "register"    # 简单的格式自检
         name = reg["name"]
         pubkey_pem = reg["pubkey"]   # PEM 字符串
 
@@ -95,10 +106,10 @@ def handle_client(conn: socket.socket, addr):
                 break
             msg = json.loads(raw.decode())
 
-            # 服务器只看 type 和 to，不看加密内容
+            # 服务器只看 type 和 to，不看加密内容（E2E 边界固有边界）
             if msg["type"] == "chat":
-                target_name = msg.get("to")          # 点对点目标
-                # 找到目标连接并单独发送，或广播
+                target_name = msg.get("to")          # 点对点目标，不存在 to 标签，则为 None 群聊
+                # 找到目标连接并单独发送，或广播（群聊）
                 with clients_lock:
                     targets = {
                         c: info for c, info in clients.items()
@@ -106,6 +117,7 @@ def handle_client(conn: socket.socket, addr):
                             target_name is None or info["name"] == target_name
                         )
                     }
+                # 服务器原封不动重新序列化转发
                 data_out = json.dumps(msg, ensure_ascii=False).encode()
                 for c in targets:
                     try:
@@ -115,6 +127,7 @@ def handle_client(conn: socket.socket, addr):
 
     except Exception as e:
         print(f"[!] 异常 ({name or addr}): {e}")
+    # ── 第三步：处理离线善后，更新名单并通知全服 ——
     finally:
         with clients_lock:
             clients.pop(conn, None)
@@ -129,16 +142,17 @@ def handle_client(conn: socket.socket, addr):
 
 
 def main():
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)  # IPv4 地址 + TCP 流
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)    # 地址可复用，可立即重用端口
     server.bind((HOST, PORT))
-    server.listen(10)
+    server.listen(10)   # 转成监听 socket(服务器角色)
     print(f"[*] 服务器启动，监听 {HOST}:{PORT}")
     print("[*] 等待客户端连接... (Ctrl+C 退出)\n")
 
     try:
         while True:
-            conn, addr = server.accept()
+            conn, addr = server.accept()    # Socket API
+            # 创建线程，执行 handle_client(conn, addr)，开启守护线程（线程跟随主线程结束而结束）
             t = threading.Thread(target=handle_client, args=(conn, addr), daemon=True)
             t.start()
     except KeyboardInterrupt:
