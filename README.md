@@ -10,7 +10,7 @@
 >
 > 一个端到端加密的聊天系统，并针对三类常见 TCP/IP 攻击实现了专门的防御机制，附带演示脚本和自动化测试。
 
-中文 | [English](README.en.md)
+中文 | [English](README_EN.md)
 
 </div>
 
