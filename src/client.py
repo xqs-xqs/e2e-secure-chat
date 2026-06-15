@@ -1,7 +1,7 @@
 """
 End-to-End Encrypted Chat Demo
 ==========================================
-client.py  ·  运行方式: python3 client.py
+client.py  ·  运行方式: python client.py
 
 加密流程（端到端）：
   1. 启动时生成 RSA-2048 密钥对
@@ -304,9 +304,15 @@ class ChatApp(tk.Tk):
                 if user["name"] != self.my_name:
                     self.peer_keys[user["name"]] = pem_to_pubkey(user["pubkey"])
                     self.user_listbox.insert(tk.END, f"🔐 {user['name']}")
-            
-            # 每次刷新名单，强行把底层的选中状态切回广播
-            self.selected_peer.set("📢 广播给所有人")
+
+            # 主界面左侧 Listbox 原来的聊天对象已经离线时，就将聊天对象 selected_peer 退回广播模式
+            sel = self.selected_peer.get()
+            if sel != "📢 广播给所有人" and sel.replace("🔐 ", "") not in self.peer_keys:
+                self.selected_peer.set("📢 广播给所有人")
+            # 把高亮补回来，让界面显示和 selected_peer 一致
+            items = self.user_listbox.get(0, tk.END)
+            self.user_listbox.selection_clear(0, tk.END)
+            self.user_listbox.selection_set(items.index(self.selected_peer.get()))
 
         elif mtype == "chat":
             sender = msg.get("from", "?")
@@ -366,7 +372,7 @@ class ChatApp(tk.Tk):
             self._log_chat(self.my_name, f"[广播] {text}", ts, is_me=True)
         else:
             # 点对点
-            peer_name = selected.replace("🔐 ", "")
+            peer_name = selected.replace("🔐 ", "") # 将"🔐 Alice" 还原成裸名字 "Alice"，方便查找 Alice
             peer_pubkey = self.peer_keys.get(peer_name)
             if not peer_pubkey:
                 self._log_system(f"⚠️ 找不到 {peer_name} 的公钥")
@@ -382,6 +388,7 @@ class ChatApp(tk.Tk):
             self._log_chat(self.my_name, f"→ {peer_name}: {text}", ts, is_me=True)
 
     def _on_user_select(self, event):
+        # Listbox 鼠标点击监听
         sel = self.user_listbox.curselection()
         if sel:
             val = self.user_listbox.get(sel[0])
@@ -390,6 +397,7 @@ class ChatApp(tk.Tk):
     # ── 日志输出工具 ────────────────────────────
 
     def _append(self, text, tag=None):
+        # 把字写到聊天区
         self.chat_box.config(state=tk.NORMAL)
         if tag:
             self.chat_box.insert(tk.END, text, tag)
@@ -399,14 +407,17 @@ class ChatApp(tk.Tk):
         self.chat_box.see(tk.END)
 
     def _log_system(self, text: str):
+        # 打印系统通知
         self._append(f"\n  {text}\n", "system")
 
     def _log_chat(self, sender: str, text: str, ts: str, is_me: bool):
+        # 打印聊天对话
         tag = "me" if is_me else "other"
         self._append(f"\n[{ts}] {sender}\n", tag)
         self._append(f"  {text}\n", "body")
 
     def _log_debug(self, text: str):
+        # 打印橙色调试信息
         self._append(f"{text}\n", "debug")
 
     def _on_disconnected(self):
