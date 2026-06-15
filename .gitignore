@@ -17,3 +17,11 @@ env/
 # 操作系统
 .DS_Store
 Thumbs.db
+
+# AI work settings
+CLAUDE.md
+AGENTS.md
+REVIEW.md
+
+# Personal Documents
+TEACHING_GUIDE.md
