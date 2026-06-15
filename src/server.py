@@ -1,7 +1,7 @@
 """
 End-to-End Encrypted Chat Demo
 ==========================================
-server.py  ·  运行方式: python3 server.py
+server.py  ·  运行方式: python src/client.py
 
 服务器只负责「转发」消息，无法解密内容（端到端加密的核心）。
 支持多房间：客户端连接时告知用户名，服务器广播给同房间其他人。
@@ -146,12 +146,16 @@ def main():
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)    # 地址可复用，可立即重用端口
     server.bind((HOST, PORT))
     server.listen(10)   # 转成监听 socket(服务器角色)
+    server.settimeout(1.0)     # 每次最多阻塞 1 秒
     print(f"[*] 服务器启动，监听 {HOST}:{PORT}")
     print("[*] 等待客户端连接... (Ctrl+C 退出)\n")
 
     try:
         while True:
-            conn, addr = server.accept()    # Socket API
+            try:
+                conn, addr = server.accept()    # Socket API
+            except socket.timeout:   # 1 秒没人连就抛异常，吞掉它继续循环
+                continue
             # 创建线程，执行 handle_client(conn, addr)，开启守护线程（线程跟随主线程结束而结束）
             t = threading.Thread(target=handle_client, args=(conn, addr), daemon=True)
             t.start()
