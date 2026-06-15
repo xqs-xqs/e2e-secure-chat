@@ -1,5 +1,5 @@
 """
-COMP5355 - End-to-End Encrypted Chat Demo
+End-to-End Encrypted Chat Demo
 ==========================================
 client.py  ·  运行方式: python3 client.py
 
@@ -54,7 +54,7 @@ class ChatApp(tk.Tk):
         self.sock        = None
         self.my_name     = ""
         self.peer_keys   = {}   # { name: pubkey_object }
-        self.selected_peer = tk.StringVar(value="[广播]")
+        self.selected_peer = tk.StringVar(value="📢 广播给所有人")
 
         self._build_ui()
         self._init_crypto()
@@ -210,18 +210,21 @@ class ChatApp(tk.Tk):
     # ── 连接服务器 ──────────────────────────────
 
     def _connect(self):
+        # 提取前端输入框里填的地址和端口号
         host = self.host_entry.get().strip()
         try:
-            port = int(self.port_entry.get().strip())
+            port = int(self.port_entry.get().strip())   # 文本字符强转数值
         except ValueError:
             messagebox.showerror("错误", "端口号无效")
             return
 
-        name = simpledialog.askstring("昵称", "请输入你的昵称：", parent=self)
+        # 弹窗让用户填姓名后返回该 name
+        name = simpledialog.askstring("昵称", "请输入你的昵称：", parent=self)  
         if not name or not name.strip():
             return
         self.my_name = name.strip()
 
+        # 向服务器的监听地址发起 TCP 连接
         try:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.sock.connect((host, port))
@@ -233,7 +236,7 @@ class ChatApp(tk.Tk):
         reg = {
             "type": "register",
             "name": self.my_name,
-            "pubkey": pubkey_to_pem(self.public_key),
+            "pubkey": pubkey_to_pem(self.public_key),   # 把公钥对象转成 PEM 文本格式
         }
         send_msg(self.sock, json.dumps(reg).encode())
 
@@ -249,11 +252,16 @@ class ChatApp(tk.Tk):
         self._log_system("🔑 你的公钥已发送给服务器，等待其他用户加入...")
 
         # 启动接收线程
+        # 单开后台接收线程，因为在主程序里调用 recv_msg() 会发生阻塞，导致主界面卡住
         threading.Thread(target=self._recv_loop, daemon=True).start()
 
     # ── 接收消息循环（后台线程）─────────────────
 
     def _recv_loop(self):
+        """
+        后台线程负责'收字节、解析'，真正的解密和更新界面(_handle_message)被丢回主线程执行
+        界面只能在主线程里改，后台线程拿到数据后要把改动操作交回主线程去做
+        """
         while True:
             try:
                 raw = recv_msg(self.sock)
@@ -261,12 +269,26 @@ class ChatApp(tk.Tk):
                     self.after(0, self._on_disconnected)
                     break
                 msg = json.loads(raw.decode())
+                # self.after(0, fn, arg) 把 fn(arg) 排进主线程的事件队列, ms 参数填 0 表示"尽快"
                 self.after(0, self._handle_message, msg)
             except Exception as e:
                 self.after(0, self._on_disconnected)
                 break
 
     def _handle_message(self, msg: dict):
+        """
+        处理从服务器接收到的所有 JSON 消息（收信中心）。
+        
+        工作流程（根据消息类型 mtype 分拣）：
+        1. "system"（系统消息）: 直接将文本展示在聊天记录区。
+        2. "user_list"（名单更新）: 清空并刷新左侧的 UI 在线列表，同时更新本地的
+           私人通讯录（peer_keys），将对方的 PEM 公钥文本还原为真实的公钥对象。
+        3. "chat"（聊天消息）: 拿出储物柜里的私钥（private_key），将收到的乱码
+           payload 解密还原成人类可读的明文，并打上时间戳显示在界面上。
+           
+        参数:
+            msg (dict): 已经经过 json.loads() 解析成字典的原始消息。
+        """
         mtype = msg.get("type")
 
         if mtype == "system":
@@ -274,13 +296,17 @@ class ChatApp(tk.Tk):
 
         elif mtype == "user_list":
             # 更新用户列表 & 缓存公钥
-            self.user_listbox.delete(0, tk.END)
+            self.user_listbox.delete(0, tk.END)     # ui 聊天室左边墙上的一块 Listbox
             self.user_listbox.insert(tk.END, "📢 广播给所有人")
-            self.peer_keys = {}
+            self.peer_keys = {}     # 清空旧的其他用户公钥信息
             for user in msg["users"]:
+                # 把 PEM 文本转回公钥对象,以"名字→公钥"存进缓存
                 if user["name"] != self.my_name:
                     self.peer_keys[user["name"]] = pem_to_pubkey(user["pubkey"])
                     self.user_listbox.insert(tk.END, f"🔐 {user['name']}")
+            
+            # 每次刷新名单，强行把底层的选中状态切回广播
+            self.selected_peer.set("📢 广播给所有人")
 
         elif mtype == "chat":
             sender = msg.get("from", "?")
@@ -289,7 +315,7 @@ class ChatApp(tk.Tk):
                 plaintext = decrypt_message(payload, self.private_key)
                 ts = datetime.now().strftime("%H:%M:%S")
                 self._log_chat(sender, plaintext, ts, is_me=False)
-                # Debug：显示密文（学习用）
+                # Debug：显示密文（学习用），看看底层密文长什么样
                 self._log_debug(
                     f"  [密文片段] ct={payload['ct'][:32]}..."
                 )
@@ -299,15 +325,31 @@ class ChatApp(tk.Tk):
     # ── 发送消息 ────────────────────────────────
 
     def _send_message(self):
+        """
+        读取用户输入的明文，进行端到端加密并发送给服务器（发信中心）。
+        
+        加密与发送逻辑：
+        1. 点对点私聊：从私人通讯录（peer_keys）中取出目标用户的公钥，
+           使用对方的公钥加密明文，打包后发送。
+        2. 全员广播（端到端加密的核心特征）：因为服务器无法解密消息，
+           所以客户端必须遍历通讯录，使用【每个人的独立公钥】将同一句话
+           分别加密 N 次，生成 N 个不同的加密包裹，挨个发给服务器转发。
+           
+        注意：
+        - 只有输入框有文本，且网络已连接（sock 存在）时才会执行。
+        - 发送完成后，会自动清空输入框并更新本地聊天记录。
+        """
         text = self.input_entry.get().strip()
         if not text or not self.sock:
             return
         self.input_entry.delete(0, tk.END)
 
+        # 查看左侧列表里选了谁作为发送对象（是某个人，还是全体广播）
         selected = self.selected_peer.get()
         ts = datetime.now().strftime("%H:%M:%S")
 
-        if selected == "[广播]" or selected == "📢 广播给所有人":
+        # 端到端加密中，广播其实是针对每一个人，用他专属的公钥把信息单独加密一次
+        if selected == "📢 广播给所有人":
             # 广播：对每个在线用户分别加密
             if not self.peer_keys:
                 self._log_system("⚠️ 当前没有其他在线用户")
