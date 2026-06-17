@@ -1,7 +1,7 @@
 """
 End-to-End Encrypted Chat Demo
 ==========================================
-server.py  ·  运行方式: python src/client.py
+server.py  ·  运行方式: python client.py
 
 服务器只负责「转发」消息，无法解密内容（端到端加密的核心）。
 支持多房间：客户端连接时告知用户名，服务器广播给同房间其他人。

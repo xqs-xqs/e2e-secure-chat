@@ -44,9 +44,9 @@ class SecureChannel:
 
         # 防重放元数据
         meta = {
-            "seq":   self.send_seq,
-            "ts":    time.time(),
-            "nonce": os.urandom(8).hex(),
+            "seq":   self.send_seq,         # 发件序号
+            "ts":    time.time(),           # 发件时间
+            "nonce": os.urandom(8).hex(),   # 真随机防伪码
         }
 
         # ① 加密正文（机密性）
@@ -54,12 +54,12 @@ class SecureChannel:
 
         packet = {
             "meta": meta,
-            "nonce_aes": base64.b64encode(nonce_aes).decode(),
+            "nonce_aes": base64.b64encode(nonce_aes).decode(),  
             "ct": base64.b64encode(ciphertext).decode(),
         }
 
         # ② 对整个包算 HMAC（完整性 + 真实性）
-        packet_bytes = json.dumps(packet, sort_keys=True).encode()
+        packet_bytes = json.dumps(packet, sort_keys=True).encode()  # 按字典序排序后再加密
         packet["hmac"] = compute_hmac(self.mac_key, packet_bytes)
 
         return packet

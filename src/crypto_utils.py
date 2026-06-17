@@ -7,10 +7,10 @@ crypto_utils.py — 共享加密工具模块
 依赖: cryptography
 """
 
-import os
+import os       # 用于生成绝对不可预测的真随机数   
 import hmac
 import hashlib
-import base64
+import base64   # 乱码转文本
 
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.primitives import hashes, serialization
@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 def generate_rsa_keypair(key_size: int = 2048):
     """生成 RSA 密钥对，返回 (私钥, 公钥)"""
     private_key = rsa.generate_private_key(
-        public_exponent=65537,
+        public_exponent=65537,    # 造锁的质数
         key_size=key_size,
     )
     return private_key, private_key.public_key()
@@ -44,7 +44,7 @@ def pem_to_pubkey(pem: str):
 
 
 def pubkey_to_der(public_key) -> bytes:
-    """公钥对象 → DER 字节（用于计算指纹）"""
+    """公钥对象 → DER 字节（纯二进制格式，用于计算指纹）"""
     return public_key.public_bytes(
         encoding=serialization.Encoding.DER,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -60,9 +60,11 @@ def fingerprint(public_key) -> str:
     计算公钥指纹：SHA-256 哈希取前16字节，格式化成易读形式。
     例如: A1B2 C3D4 E5F6 ...（类似 Signal 安全码 / SSH fingerprint）
     """
+    # 利用 sha-256 把公钥的二进制转换为大写十六进制的指纹，便于双方辨认公钥是否改变
     digest = hashlib.sha256(pubkey_to_der(public_key)).hexdigest().upper()
     short = digest[:32]
-    return ' '.join(short[i:i + 4] for i in range(0, len(short), 4))
+    # 优化排列效果，最终效果类似 A1B2 C3D4 E5F6...
+    return ' '.join(short[i:i + 4] for i in range(0, len(short), 4))    
 
 
 # ═══════════════════════════════════════════════
@@ -77,18 +79,20 @@ def encrypt_message(plaintext: str, recipient_pubkey) -> dict:
       ③ 用 AES-GCM 加密消息明文
     返回可 JSON 序列化的字典。
     """
-    aes_key = os.urandom(32)
+    aes_key = os.urandom(32)    # 真随机数的一次性 AES 快锁
+    # 用接收方 RSA 公钥加密该 AES 密钥
     enc_aes_key = recipient_pubkey.encrypt(
         aes_key,
-        padding.OAEP(
+        # 填充随即乱码，彻底破坏任何数学规律
+        padding.OAEP(   
             mgf=padding.MGF1(algorithm=hashes.SHA256()),
             algorithm=hashes.SHA256(),
             label=None,
         ),
     )
-    nonce = os.urandom(12)
-    aesgcm = AESGCM(aes_key)
-    ciphertext = aesgcm.encrypt(nonce, plaintext.encode(), None)
+    nonce = os.urandom(12)      # Number Used Once（只用一次的随机数）
+    aesgcm = AESGCM(aes_key)    # 激活加密器
+    ciphertext = aesgcm.encrypt(nonce, plaintext.encode(), None)    # 用 AES-GCM 加密消息明文
 
     return {
         "enc_key": base64.b64encode(enc_aes_key).decode(),
@@ -103,6 +107,7 @@ def decrypt_message(payload: dict, my_private_key) -> str:
       ① 用 RSA 私钥解出 AES 密钥
       ② 用 AES-GCM 解出明文
     """
+    # 用自己的 RSA 私钥去解密得到 AES 密钥
     aes_key = my_private_key.decrypt(
         base64.b64decode(payload["enc_key"]),
         padding.OAEP(
