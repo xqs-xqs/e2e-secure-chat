@@ -66,7 +66,8 @@ python3 defense_all_in_one.py
 - **时间戳**：消息有"保质期"，过期的拒绝
 - **Nonce**：每条消息一个唯一随机值，见过的拒绝
 
-**关键代码**：`Receiver.accept()` 依次检查这三项。
+**关键代码**：整合协议里由 `SecureChannel.open()` 依次检查这三项（本演示脚本内为
+独立实现的 `Receiver.accept()`）。
 
 ### 方案 3：HMAC 防篡改
 
@@ -78,13 +79,18 @@ python3 defense_all_in_one.py
 
 ### 整合方案：完整安全协议
 
-把三者 + AES加密整合成一个 `SecureChannel` 类，同时保证：
-- **机密性**（AES-GCM 加密）
-- **完整性**（HMAC）
-- **真实性**（HMAC + 公钥指纹）
-- **抗重放**（序列号 + 时间戳 + Nonce）
+把这些防护整合成一个 `SecureChannel` 类，同时保证：
+- **机密性**（AES-256-GCM 加密）
+- **完整性**（AES-GCM(AEAD)，把 meta 放进 `associated_data` 一并认证）
+- **真实性**（AES-GCM 认证 + 公钥指纹核对）
+- **抗重放**（序列号 + 时间戳 + Nonce，nonce 集合按窗口裁剪、有界）
 
-这正是 TLS / Signal / IPsec 等真实协议的核心设计逻辑。
+> 注意：AES-GCM 本身是 AEAD，已认证密文，所以**整合协议不再单独算 HMAC**——把
+> meta 放进 AAD 即可一并认证（参考 TLS 1.3）。HMAC 作为独立教学原语仍保留在
+> `crypto_utils` 与本目录的 `defense3_hmac.py`（即上面的“方案 3”）。
+
+并且通过 `secure_session.py` 的**握手 + 指纹硬门禁**真正接进了聊天程序
+（`client.py`/`server.py`）。这正是 TLS / Signal / IPsec 等真实协议的核心设计逻辑。
 
 ---
 
@@ -93,7 +99,8 @@ python3 defense_all_in_one.py
 > 本项目在端到端加密的基础上，针对三类典型的 TCP/IP 层攻击设计了防御机制：
 > 针对中间人攻击，采用 SHA-256 公钥指纹的带外验证（参考 Signal 安全码机制）；
 > 针对重放攻击，采用序列号、时间戳与 Nonce 三重校验（参考 TLS 与 Kerberos）；
-> 针对消息篡改与会话劫持，采用 HMAC-SHA256 消息认证码保证完整性与真实性（参考 TLS 记录层）。
+> 针对消息篡改与会话劫持，采用 AES-GCM(AEAD) 并把防重放元数据放入 associated_data，
+> 用单个认证标签同时保证正文与元数据的完整性与真实性（参考 TLS 1.3 记录层）。
 > 测试结果表明，在未启用防御时三类攻击均可成功，启用防御后均被有效拦截，
 > 同时不影响正常通信，验证了防御策略的有效性。
 
@@ -101,6 +108,7 @@ python3 defense_all_in_one.py
 
 ## 进阶方向（如果想再加分）
 
-1. 把这些防御机制**集成进之前的聊天程序**（client.py / server.py），做成真正能跑的安全聊天
+1. ✅ **已完成**：把这些防御机制集成进了聊天程序——见 `src/secure_session.py`（每对端
+   握手协商会话密钥 + 客户端安全码硬门禁），`client.py`/`server.py` 已接入
 2. 用 `scapy` 库构造真实的网络数据包来演示攻击（更接近真实环境，但需要管理员权限和隔离环境）
 3. 把 RSA 密钥交换升级成 **ECDH**，增加前向保密特性
