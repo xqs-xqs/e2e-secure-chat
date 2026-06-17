@@ -19,6 +19,7 @@ env/
 Thumbs.db
 
 # AI work settings
+.claude
 CLAUDE.md
 AGENTS.md
 REVIEW.md
