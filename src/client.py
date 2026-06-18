@@ -29,12 +29,10 @@ from net_utils import send_msg, recv_msg
 
 
 # ─────────────────────────────────────────────
-# 加密功能：复用项目共享模块 crypto_utils
+# 加密 & 安全会话：复用项目共享模块
 # ─────────────────────────────────────────────
-from crypto_utils import (
-    generate_rsa_keypair, pubkey_to_pem, pem_to_pubkey,
-    encrypt_message, decrypt_message,
-)
+from crypto_utils import generate_rsa_keypair, pubkey_to_pem
+from secure_session import SessionManager, KEY_CHANGED
 
 # ─────────────────────────────────────────────
 # GUI 主窗口
@@ -53,8 +51,10 @@ class ChatApp(tk.Tk):
         self.public_key  = None
         self.sock        = None
         self.my_name     = ""
-        self.peer_keys   = {}   # { name: pubkey_object }
-        self.selected_peer = tk.StringVar(value="📢 广播给所有人")
+        self.sessions    = None       # SessionManager（连接后创建）
+        self.selected_peer_name = None  # None = 广播
+        self._rejecting  = False      # 注册被拒标志（幂等抑制断线提示）
+        self._row_peers  = [None]     # 侧栏行号 → 对端名（0=广播）
 
         self._build_ui()
         self._init_crypto()
@@ -93,13 +93,29 @@ class ChatApp(tk.Tk):
         body = tk.Frame(self, bg=BG)
         body.pack(fill=tk.BOTH, expand=True, padx=0, pady=0)
 
-        # ── 左侧：用户列表 ──
-        sidebar = tk.Frame(body, bg=PANEL, width=160)
+        # ── 左侧：用户列表 + 安全码核对 ──
+        sidebar = tk.Frame(body, bg=PANEL, width=210)
         sidebar.pack(side=tk.LEFT, fill=tk.Y)
         sidebar.pack_propagate(False)
 
         tk.Label(sidebar, text="在线用户", font=("Courier New", 10, "bold"),
                  fg=MUTED, bg=PANEL).pack(pady=(14, 4), padx=12, anchor="w")
+
+        # 安全码（公钥指纹）核对面板 —— 防中间人的带外核对入口（底部）
+        fp_panel = tk.Frame(sidebar, bg=PANEL)
+        fp_panel.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(4, 12))
+        tk.Label(fp_panel, text="🔑 安全码 / Safety code",
+                 font=("Courier New", 9, "bold"), fg=MUTED, bg=PANEL).pack(anchor="w")
+        self.fp_label = tk.Label(fp_panel, text="（选择一个用户查看）",
+                                 font=("Courier New", 9), fg=ACCENT, bg=PANEL,
+                                 justify=tk.LEFT, wraplength=185)
+        self.fp_label.pack(anchor="w", pady=(2, 0))
+        self.verify_btn = tk.Button(
+            fp_panel, text="✔ 标记已验证", bg="#2d3748", fg=TEXT,
+            font=("Courier New", 9, "bold"), relief=tk.FLAT, padx=10, pady=4,
+            activebackground="#4a5568", cursor="hand2",
+            command=self._verify_selected, state=tk.DISABLED)
+        self.verify_btn.pack(anchor="w", pady=(6, 0))
 
         self.user_listbox = tk.Listbox(
             sidebar, bg=PANEL, fg=TEXT, selectbackground=ACCENT,
@@ -204,12 +220,13 @@ class ChatApp(tk.Tk):
         self.connect_btn.pack(side=tk.LEFT, padx=10)
 
         tk.Label(conn_bar,
-                 text="💡 所有消息在发送前均已加密，服务器无法查看内容",
+                 text="💡 端到端加密 + 防重放 + AEAD 完整性校验，服务器看不到内容",
                  fg=MUTED, bg=PANEL, font=("Courier New", 9)).pack(side=tk.RIGHT, padx=14)
 
     # ── 连接服务器 ──────────────────────────────
 
     def _connect(self):
+        self._rejecting = False   # 用户重新发起连接 → 复位注册被拒标志
         # 提取前端输入框里填的地址和端口号
         host = self.host_entry.get().strip()
         try:
@@ -223,6 +240,7 @@ class ChatApp(tk.Tk):
         if not name or not name.strip():
             return
         self.my_name = name.strip()
+        self.sessions = SessionManager(self.my_name, self.private_key, self.public_key)
 
         # 向服务器的监听地址发起 TCP 连接
         try:
@@ -294,39 +312,42 @@ class ChatApp(tk.Tk):
         if mtype == "system":
             self._log_system(msg["text"])
 
-        elif mtype == "user_list":
-            # 更新用户列表 & 缓存公钥
-            self.user_listbox.delete(0, tk.END)     # ui 聊天室左边墙上的一块 Listbox
-            self.user_listbox.insert(tk.END, "📢 广播给所有人")
-            self.peer_keys = {}     # 清空旧的其他用户公钥信息
-            for user in msg["users"]:
-                # 把 PEM 文本转回公钥对象,以"名字→公钥"存进缓存
-                if user["name"] != self.my_name:
-                    self.peer_keys[user["name"]] = pem_to_pubkey(user["pubkey"])
-                    self.user_listbox.insert(tk.END, f"🔐 {user['name']}")
-
-            # 主界面左侧 Listbox 原来的聊天对象已经离线时，就将聊天对象 selected_peer 退回广播模式
-            sel = self.selected_peer.get()
-            if sel != "📢 广播给所有人" and sel.replace("🔐 ", "") not in self.peer_keys:
-                self.selected_peer.set("📢 广播给所有人")
-            # 把高亮补回来，让界面显示和 selected_peer 一致
-            items = self.user_listbox.get(0, tk.END)
-            self.user_listbox.selection_clear(0, tk.END)
-            self.user_listbox.selection_set(items.index(self.selected_peer.get()))
-
-        elif mtype == "chat":
-            sender = msg.get("from", "?")
-            payload = msg.get("payload")
+        elif mtype == "register_rejected":
+            # 注册被拒（重名）：置幂等抑制标志，关连接、提示改名、复位 UI
+            self._rejecting = True
+            reason = msg.get("reason", "昵称已被占用")
+            self._log_system(f"⚠️ 注册被拒：{reason}。请改用其他昵称后重新连接。")
             try:
-                plaintext = decrypt_message(payload, self.private_key)
-                ts = datetime.now().strftime("%H:%M:%S")
-                self._log_chat(sender, plaintext, ts, is_me=False)
-                # Debug：显示密文（学习用），看看底层密文长什么样
-                self._log_debug(
-                    f"  [密文片段] ct={payload['ct'][:32]}..."
-                )
-            except Exception as e:
-                self._log_system(f"⚠️ 解密失败: {e}")
+                messagebox.showwarning("昵称已被占用", f"{reason}\n请改用其他昵称重新连接。")
+            except Exception:
+                pass
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.status_lbl.config(text="● 未连接", fg="#e53e3e")
+            self.send_btn.config(state=tk.DISABLED)
+            self.input_entry.config(state=tk.DISABLED)
+            self.connect_btn.config(state=tk.NORMAL)
+
+        elif mtype == "user_list":
+            online = {u["name"] for u in msg["users"] if u["name"] != self.my_name}
+            warnings = []
+            for user in msg["users"]:
+                if user["name"] == self.my_name:
+                    continue
+                if self.sessions.upsert_peer(user["name"], user["pubkey"]) == KEY_CHANGED:
+                    warnings.append(user["name"])
+            # 移除已离线的对端（user_list 是全量在线快照）
+            for gone in [n for n in list(self.sessions.sessions) if n not in online]:
+                del self.sessions.sessions[gone]
+            for n in warnings:
+                self._log_system(f"⚠️ 警告：{n} 的公钥已变化！请重新核对安全码（可能是中间人攻击）")
+            self._redraw_users()
+            self._refresh_fp_panel()
+
+        elif mtype in ("handshake", "chat"):
+            self._render_session_result(self.sessions.handle_message(msg))
 
     # ── 发送消息 ────────────────────────────────
 
@@ -346,53 +367,136 @@ class ChatApp(tk.Tk):
         - 发送完成后，会自动清空输入框并更新本地聊天记录。
         """
         text = self.input_entry.get().strip()
-        if not text or not self.sock:
+        if not text or not self.sock or not self.sessions:
             return
         self.input_entry.delete(0, tk.END)
-
-        # 查看左侧列表里选了谁作为发送对象（是某个人，还是全体广播）
-        selected = self.selected_peer.get()
         ts = datetime.now().strftime("%H:%M:%S")
+        peer = self.selected_peer_name
 
-        # 端到端加密中，广播其实是针对每一个人，用他专属的公钥把信息单独加密一次
-        if selected == "📢 广播给所有人":
-            # 广播：对每个在线用户分别加密
-            if not self.peer_keys:
-                self._log_system("⚠️ 当前没有其他在线用户")
+        if peer is None:
+            # 广播：对每个【已建立安全会话】的对端封装一份
+            sent = 0
+            for _, packet in self.sessions.broadcast_seal(text):
+                try:
+                    send_msg(self.sock, json.dumps(packet).encode())
+                    sent += 1
+                except Exception:
+                    pass
+            if sent == 0:
+                self._log_system("⚠️ 还没有已建立安全会话的用户（先核对安全码并完成握手）")
                 return
-            for peer_name, peer_pubkey in self.peer_keys.items():
-                payload = encrypt_message(text, peer_pubkey)
-                packet = {
-                    "type": "chat",
-                    "from": self.my_name,
-                    "to":   peer_name,
-                    "payload": payload,
-                }
-                send_msg(self.sock, json.dumps(packet).encode())
             self._log_chat(self.my_name, f"[广播] {text}", ts, is_me=True)
         else:
-            # 点对点
-            peer_name = selected.replace("🔐 ", "") # 将"🔐 Alice" 还原成裸名字 "Alice"，方便查找 Alice
-            peer_pubkey = self.peer_keys.get(peer_name)
-            if not peer_pubkey:
-                self._log_system(f"⚠️ 找不到 {peer_name} 的公钥")
+            # 点对点：硬门禁——会话未建立则不发
+            sess = self.sessions.get(peer)
+            if sess is None or not sess.established:
+                self._log_system(f"⚠️ 请先核对 {peer} 的安全码并等待安全会话建立后再发送")
                 return
-            payload = encrypt_message(text, peer_pubkey)
             packet = {
                 "type": "chat",
                 "from": self.my_name,
-                "to":   peer_name,
-                "payload": payload,
+                "to":   peer,
+                "payload": sess.seal(text),
             }
             send_msg(self.sock, json.dumps(packet).encode())
-            self._log_chat(self.my_name, f"→ {peer_name}: {text}", ts, is_me=True)
+            self._log_chat(self.my_name, f"→ {peer}: {text}", ts, is_me=True)
 
     def _on_user_select(self, event):
         # Listbox 鼠标点击监听
         sel = self.user_listbox.curselection()
-        if sel:
-            val = self.user_listbox.get(sel[0])
-            self.selected_peer.set(val)
+        if not sel:
+            return
+        idx = sel[0]
+        self.selected_peer_name = self._row_peers[idx] if idx < len(self._row_peers) else None
+        self._refresh_fp_panel()
+
+    # ── 用户列表 & 安全码面板 ─────────────────────
+
+    @staticmethod
+    def _peer_glyph(sess):
+        if sess is None:
+            return "❓"
+        if sess.established:
+            return "🔒"
+        if sess.verified:
+            return "✅"
+        return "❓"
+
+    def _redraw_users(self):
+        """按会话状态重绘侧栏：❓未核对 / ✅已核对待握手 / 🔒会话已建立"""
+        if not self.sessions:
+            return
+        self.user_listbox.delete(0, tk.END)
+        self.user_listbox.insert(tk.END, "📢 广播给所有人")
+        self._row_peers = [None]
+        for name in sorted(self.sessions.sessions.keys()):
+            sess = self.sessions.get(name)
+            self.user_listbox.insert(tk.END, f"{self._peer_glyph(sess)} {name}")
+            self._row_peers.append(name)
+
+    def _refresh_fp_panel(self):
+        name = self.selected_peer_name
+        if not name or not self.sessions:
+            self.fp_label.config(text="（广播 / 选择一个用户查看安全码）")
+            self.verify_btn.config(state=tk.DISABLED)
+            return
+        sess = self.sessions.get(name)
+        if sess is None:
+            self.fp_label.config(text="（该用户已离线）")
+            self.verify_btn.config(state=tk.DISABLED)
+            return
+        if sess.established:
+            status = "🔒 会话已建立"
+        elif sess.verified:
+            status = "✅ 已验证，等待握手"
+        else:
+            status = "❓ 未验证（请带外核对）"
+        self.fp_label.config(text=f"{sess.fingerprint()}\n{status}")
+        self.verify_btn.config(state=tk.DISABLED if sess.verified else tk.NORMAL)
+
+    def _verify_selected(self):
+        """用户带外核对通过后点此：标记已验证，并按角色推进握手。"""
+        name = self.selected_peer_name
+        if not name or not self.sessions:
+            return
+        sess = self.sessions.get(name)
+        if sess is None or sess.verified:
+            return
+        sess.mark_verified()   # 可能因处理 pending 当场建会话
+        if sess.is_initiator():
+            try:
+                send_msg(self.sock, json.dumps(sess.start_handshake()).encode())
+                self._log_system(f"🔑 已验证 {name}，正在建立安全会话…")
+            except Exception as e:
+                self._log_system(f"⚠️ 与 {name} 发起握手失败：{e}")
+        elif sess.established:
+            self._log_system(f"🔒 与 {name} 的安全会话已建立")
+        else:
+            self._log_system(f"✅ 已验证 {name}，等待对方发起安全会话…")
+        self._redraw_users()
+        self._refresh_fp_panel()
+
+    def _render_session_result(self, result):
+        """渲染 SessionManager.handle_message 的结果。"""
+        kind = result[0]
+        if kind == "handshake":
+            _, peer, status = result
+            if status == "established":
+                self._log_system(f"🔒 与 {peer} 的安全会话已建立")
+                self._redraw_users()
+                self._refresh_fp_panel()
+            elif status == "need_verify":
+                self._log_system(f"🔔 {peer} 想建立安全会话，请先核对其安全码再点「标记已验证」")
+                self._redraw_users()
+            elif status == "unknown_peer":
+                self._log_system(f"⚠️ 收到未知用户 {peer} 的握手，已忽略")
+        elif kind == "chat":
+            _, peer, ok, payload = result
+            if ok:
+                ts = datetime.now().strftime("%H:%M:%S")
+                self._log_chat(peer, payload, ts, is_me=False)
+            else:
+                self._log_system(f"⚠️ 已拒绝来自 {peer} 的消息：{payload}")
 
     # ── 日志输出工具 ────────────────────────────
 
@@ -421,10 +525,15 @@ class ChatApp(tk.Tk):
         self._append(f"{text}\n", "debug")
 
     def _on_disconnected(self):
+        # 注册被拒导致的关 socket 会触发本回调（可能多次）；只判断、不复位，
+        # 与断线回调的次数/顺序彻底解耦（复位放在 _connect 开头）。
+        if self._rejecting:
+            return
         self._log_system("⚠️ 与服务器的连接已断开")
         self.status_lbl.config(text="● 已断开", fg="#e53e3e")
         self.send_btn.config(state=tk.DISABLED)
         self.input_entry.config(state=tk.DISABLED)
+        self.connect_btn.config(state=tk.NORMAL)
 
 
 if __name__ == '__main__':
