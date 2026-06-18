@@ -434,6 +434,20 @@ class ChatApp(tk.Tk):
             self.user_listbox.insert(tk.END, f"{self._peer_glyph(sess)} {name}")
             self._row_peers.append(name)
 
+        # 主界面左侧 Listbox 原来的聊天对象已经离线时，就将聊天对象 selected_peer_name 退回广播模式
+        if self.selected_peer_name and self.selected_peer_name not in self._row_peers:
+            self.selected_peer_name = None
+
+        # 把高亮补回来，让界面显示和 selected_peer_name 一致
+        try:
+            idx = self._row_peers.index(self.selected_peer_name)
+            self.user_listbox.selection_clear(0, tk.END)
+            self.user_listbox.selection_set(idx)
+        except (ValueError, tk.TclError):
+            # Broadcast (None) or name not found → select row 0 (broadcast)
+            self.user_listbox.selection_clear(0, tk.END)
+            self.user_listbox.selection_set(0)
+
     def _refresh_fp_panel(self):
         name = self.selected_peer_name
         if not name or not self.sessions:
