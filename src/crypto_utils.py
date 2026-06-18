@@ -144,18 +144,24 @@ def verify_hmac(key: bytes, message: bytes, tag: str) -> bool:
 # 五、AES-GCM 直接加解密（已有共享密钥时使用）
 # ═══════════════════════════════════════════════
 
-def aes_encrypt(key: bytes, plaintext: bytes) -> tuple[bytes, bytes]:
-    """用 AES-256-GCM 加密，返回 (nonce, ciphertext)"""
+def aes_encrypt(key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
+    """
+    用 AES-256-GCM 加密，返回 (nonce, ciphertext)。
+
+    aad（associated_data）会被 GCM 的认证标签覆盖但不加密：用来认证
+    「需要明文可见、又不能被篡改」的元数据（如防重放的 seq/ts/nonce）。
+    这样一个 GCM 标签即可同时保护正文与元数据，无需再单独算 HMAC。
+    """
     nonce = os.urandom(12)
     aesgcm = AESGCM(key)
-    ciphertext = aesgcm.encrypt(nonce, plaintext, None)
+    ciphertext = aesgcm.encrypt(nonce, plaintext, aad)
     return nonce, ciphertext
 
 
-def aes_decrypt(key: bytes, nonce: bytes, ciphertext: bytes) -> bytes:
-    """用 AES-256-GCM 解密"""
+def aes_decrypt(key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+    """用 AES-256-GCM 解密；aad 必须与加密时完全一致，否则认证失败抛异常"""
     aesgcm = AESGCM(key)
-    return aesgcm.decrypt(nonce, ciphertext, None)
+    return aesgcm.decrypt(nonce, ciphertext, aad)
 
 
 # 自测：直接运行此文件会做一次完整加解密验证

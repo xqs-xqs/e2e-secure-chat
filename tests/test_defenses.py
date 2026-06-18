@@ -1,7 +1,7 @@
 """
 test_defenses.py — 防御机制自动化测试
 ========================================
-用 pytest 验证三类防御都有效。
+用 pytest 验证各类防御都有效。
 运行: pytest tests/ -v   (在项目根目录)
 
 每个测试都遵循同一逻辑：
@@ -19,6 +19,7 @@ import pytest
 # 把 src 加入导入路径
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
+import secure_protocol
 from crypto_utils import (
     generate_rsa_keypair, fingerprint,
     encrypt_message, decrypt_message,
@@ -81,9 +82,9 @@ class TestReplayDefense:
 
     def test_first_message_accepted(self):
         """第一次收到的合法消息应被接受"""
-        enc_key, mac_key = derive_keys()
-        alice = SecureChannel(enc_key, mac_key)
-        bob = SecureChannel(enc_key, mac_key)
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key)
 
         pkt = alice.seal("第一条消息")
         ok, result = bob.open(pkt)
@@ -92,9 +93,9 @@ class TestReplayDefense:
 
     def test_replay_is_rejected(self):
         """重放同一条消息（相同 nonce/seq）应被拒绝"""
-        enc_key, mac_key = derive_keys()
-        alice = SecureChannel(enc_key, mac_key)
-        bob = SecureChannel(enc_key, mac_key)
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key)
 
         pkt = alice.seal("转账消息")
         ok1, _ = bob.open(pkt)
@@ -104,29 +105,25 @@ class TestReplayDefense:
         assert ok2 is False      # 重放被拒
         assert "Nonce" in reason or "序列号" in reason
 
-    def test_expired_message_rejected(self):
-        """超过时间窗口的消息应被拒绝"""
-        enc_key, mac_key = derive_keys()
-        bob = SecureChannel(enc_key, mac_key, window=1)  # 1秒窗口
+    def test_expired_message_rejected(self, monkeypatch):
+        """超过时间窗口的消息应被拒绝（meta 入 AAD，无法事后篡改时间戳，
+        故用 monkeypatch 让 seal 盖一个很久以前的合法时间戳）"""
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key, window=1)  # 1秒窗口
 
-        # 手动构造一条"过期"的合法消息
-        alice = SecureChannel(enc_key, mac_key)
-        pkt = alice.seal("旧消息")
-        # 篡改时间戳为很久以前，并重算 HMAC（模拟过期的合法包）
-        pkt["meta"]["ts"] = time.time() - 10
-        import json
-        packet_copy = {k: v for k, v in pkt.items() if k != "hmac"}
-        pkt["hmac"] = compute_hmac(mac_key, json.dumps(packet_copy, sort_keys=True).encode())
-
-        ok, reason = bob.open(pkt)
+        monkeypatch.setattr(secure_protocol.time, "time", lambda: 1000.0)
+        pkt = alice.seal("旧消息")                       # ts=1000
+        monkeypatch.setattr(secure_protocol.time, "time", lambda: 1000.0 + 10)
+        ok, reason = bob.open(pkt)                        # now=1010 → 过期
         assert ok is False
         assert "过期" in reason
 
     def test_out_of_order_sequence_rejected(self):
         """序列号倒退的消息应被拒绝"""
-        enc_key, mac_key = derive_keys()
-        alice = SecureChannel(enc_key, mac_key)
-        bob = SecureChannel(enc_key, mac_key)
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key)
 
         pkt1 = alice.seal("消息1")
         pkt2 = alice.seal("消息2")
@@ -136,9 +133,34 @@ class TestReplayDefense:
         assert ok is False
         assert "序列号" in reason
 
+    def test_nonce_set_pruned_after_window(self, monkeypatch):
+        """seen_nonces 应按时间窗口裁剪，不会无限增长（改进 A）"""
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key, window=5)
+
+        # t=1000：第一条被接受，nonce 入集合
+        monkeypatch.setattr(secure_protocol.time, "time", lambda: 1000.0)
+        p1 = alice.seal("一")
+        ok, _ = bob.open(p1)
+        assert ok and len(bob.seen_nonces) == 1
+
+        # t=1100（远超 window）：第二条被接受，旧 nonce 应被裁掉
+        monkeypatch.setattr(secure_protocol.time, "time", lambda: 1100.0)
+        p2 = alice.seal("二")
+        ok, _ = bob.open(p2)
+        assert ok
+        assert len(bob.seen_nonces) == 1                 # 集合有界
+        assert p1["meta"]["nonce"] not in bob.seen_nonces
+
+        # 旧消息此时被重放 → 由时间戳（而非 nonce）拒绝
+        ok, reason = bob.open(p1)
+        assert ok is False
+        assert "过期" in reason
+
 
 # ═══════════════════════════════════════════════
-# 测试组 3：HMAC 防篡改 / 防伪造
+# 测试组 3：HMAC 防篡改 / 防伪造（独立教学原语，仍保留于 crypto_utils）
 # ═══════════════════════════════════════════════
 
 class TestHMACDefense:
@@ -176,16 +198,16 @@ class TestHMACDefense:
 
 
 # ═══════════════════════════════════════════════
-# 测试组 4：整合协议（端到端）
+# 测试组 4：整合协议（端到端，AEAD 版）
 # ═══════════════════════════════════════════════
 
 class TestSecureChannel:
 
     def test_normal_message_round_trip(self):
         """正常消息能完整加解密往返"""
-        enc_key, mac_key = derive_keys()
-        alice = SecureChannel(enc_key, mac_key)
-        bob = SecureChannel(enc_key, mac_key)
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key)
 
         msg = "机密消息 with 中文 🔐"
         pkt = alice.seal(msg)
@@ -194,10 +216,10 @@ class TestSecureChannel:
         assert result == msg
 
     def test_bit_flip_tampering_detected(self):
-        """密文比特翻转应被 HMAC 检测"""
-        enc_key, mac_key = derive_keys()
-        alice = SecureChannel(enc_key, mac_key)
-        bob = SecureChannel(enc_key, mac_key)
+        """密文比特翻转应被 AEAD 认证检测"""
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key)
 
         pkt = alice.seal("转账给Bob")
         ct_bytes = bytearray(base64.b64decode(pkt["ct"]))
@@ -206,27 +228,38 @@ class TestSecureChannel:
 
         ok, reason = bob.open(pkt)
         assert ok is False
-        assert "HMAC" in reason
+        assert "认证" in reason
+
+    def test_meta_tampering_detected(self):
+        """篡改密文之外的元数据（seq）应被 AAD 认证检测（去 HMAC 后的关键保证）"""
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key)
+
+        pkt = alice.seal("正常消息")
+        pkt["meta"]["seq"] = 999          # meta 在 AAD 内，改动即破坏认证
+        ok, reason = bob.open(pkt)
+        assert ok is False
+        assert "认证" in reason
 
     def test_forged_packet_rejected(self):
         """完全伪造的包应被拒绝"""
-        enc_key, mac_key = derive_keys()
-        bob = SecureChannel(enc_key, mac_key)
+        key = derive_keys()
+        bob = SecureChannel(key)
 
         fake = {
             "meta": {"seq": 1, "ts": time.time(), "nonce": os.urandom(8).hex()},
             "nonce_aes": base64.b64encode(os.urandom(12)).decode(),
             "ct": base64.b64encode(os.urandom(32)).decode(),
-            "hmac": os.urandom(32).hex(),
         }
         ok, reason = bob.open(fake)
         assert ok is False
 
     def test_multiple_messages_in_sequence(self):
         """连续多条消息应按序正常接收"""
-        enc_key, mac_key = derive_keys()
-        alice = SecureChannel(enc_key, mac_key)
-        bob = SecureChannel(enc_key, mac_key)
+        key = derive_keys()
+        alice = SecureChannel(key)
+        bob = SecureChannel(key)
 
         messages = ["第一条", "第二条", "第三条", "第四条"]
         for msg in messages:
