@@ -8,8 +8,7 @@
 并保证正常消息可用。复用 src/secure_protocol.py。
 
 注：本协议用 AES-GCM(AEAD) 一次认证——把防重放元数据 (seq/ts/nonce)
-作为 GCM 的 associated_data 一并认证，因此不再需要单独的 HMAC
-（HMAC 作为独立教学原语仍保留在 crypto_utils + demos/defense3_hmac.py）。
+作为 GCM 的 associated_data 一并认证，因此不再需要单独的 HMAC。
 """
 
 import sys
@@ -119,8 +118,8 @@ def main():
     print("  这个协议同时保证：")
     print("    • 机密性 (AES-GCM) • 完整性 (AES-GCM)")
     print("    • 真实性 (AES-GCM + 指纹) • 抗重放 (序列号+时间戳+Nonce)")
-    print("  把 meta 放进 AES-GCM 的 AAD，一个认证标签即覆盖正文与元数据，")
-    print("  无需再单独算 HMAC——这正是 TLS 1.3 记录层的设计。")
+    print("  把 meta 放进 AES-GCM 的 AAD，一个认证标签即覆盖正文与元数据——")
+    print("  这正是 TLS 1.3 记录层的设计。")
     line('═')
     print()
 

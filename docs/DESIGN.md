@@ -50,7 +50,6 @@ AES 快，适合加密任意长度的消息正文。两者结合兼顾安全与�
 **为什么不再单独用 HMAC**：AES-GCM 本身是 AEAD（认证加密），已认证密文；
 唯一在密文之外的防重放元数据，只要放进 GCM 的 `associated_data` 就被同一个标签
 一并认证。再加一层 HMAC 与之重复——这正是 TLS 1.3 记录层去掉独立 MAC 的原因。
-（HMAC 作为独立教学原语仍保留在 `crypto_utils` 与 `demos/defense3_hmac.py`。）
 
 ### 会话建立（握手）
 
