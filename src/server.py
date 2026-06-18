@@ -32,6 +32,11 @@ clients: dict = {}
 clients_lock = threading.Lock()
 
 
+def name_taken(clients_dict: dict, name: str) -> bool:
+    """该昵称是否已被占用（注册时的重名检查；昵称是点对点路由的键，不能重复）"""
+    return any(info["name"] == name for info in clients_dict.values())
+
+
 def broadcast(sender_conn, message: dict):
     """将消息广播给除发送者外的所有客户端"""
     data = json.dumps(message, ensure_ascii=False).encode()
@@ -82,12 +87,21 @@ def handle_client(conn: socket.socket, addr):
             return
         reg = json.loads(raw.decode())
         assert reg["type"] == "register"    # 简单的格式自检
-        name = reg["name"]
+        req_name = reg["name"]
         pubkey_pem = reg["pubkey"]   # PEM 字符串
 
+        # 原子 check-and-insert：重名直接拒绝（避免两个同名客户端同时通过检查）
         with clients_lock:
-            clients[conn] = {"name": name, "pubkey": pubkey_pem}
+            taken = name_taken(clients, req_name)
+            if not taken:
+                clients[conn] = {"name": req_name, "pubkey": pubkey_pem}
+        if taken:
+            send_msg(conn, json.dumps(
+                {"type": "register_rejected", "reason": "昵称已被占用"},
+                ensure_ascii=False).encode())
+            return   # name 仍为 None → finally 不会广播假的「X 离开了聊天室」
 
+        name = req_name   # 只有成功注册后才赋值（维持不变量：name 非空 ⟺ 已注册）
         print(f"[+] 用户注册: {name}")
 
         # 通知所有人更新用户列表（含新用户公钥）
@@ -106,9 +120,9 @@ def handle_client(conn: socket.socket, addr):
                 break
             msg = json.loads(raw.decode())
 
-            # 服务器只看 type 和 to，不看加密内容（E2E 边界固有边界）
-            if msg["type"] == "chat":
-                target_name = msg.get("to")          # 点对点目标，不存在 to 标签，则为 None 群聊
+            # 服务器只看 type 和 to，不看加密内容（E2E 固有边界）；定向转发 chat 与 handshake
+            if msg.get("type") in ("chat", "handshake"):
+                target_name = msg.get("to")          # 点对点目标，不存在 to 标签则为 None（群聊）
                 # 找到目标连接并单独发送，或广播（群聊）
                 with clients_lock:
                     targets = {
