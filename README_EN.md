@@ -3,7 +3,7 @@
 # 🔐 E2E Secure Chat — End-to-End Encrypted Chat with TCP/IP Attack Defenses
 
 <!-- Badges -->
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white) ![pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?logo=pytest&logoColor=white) ![Crypto](https://img.shields.io/badge/crypto-RSA%20%2B%20AES--GCM%20%2B%20HMAC-orange) ![License](https://img.shields.io/badge/license-MIT-blue)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white) ![pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?logo=pytest&logoColor=white) ![Crypto](https://img.shields.io/badge/crypto-RSA%20%2B%20AES--GCM%20(AEAD)-orange) ![License](https://img.shields.io/badge/license-MIT-blue)
 
 
 
@@ -25,7 +25,7 @@
 - **A security session actually wired into the chat**: each pair of users negotiates a shared key via a **handshake**, and all messages flow through `SecureChannel` (`secure_session.py`), giving the chat layer real replay & integrity protection
 - **Client-side fingerprint hard gate**: you must verify the **safety code** (public-key fingerprint) out-of-band before a session is established / sending is allowed — this stops MITM
 - **Single AEAD authentication**: the anti-replay metadata (seq/ts/nonce) is placed in AES-GCM's `associated_data`, so one tag authenticates both ciphertext and metadata — no separate HMAC needed (à la TLS 1.3)
-- **Thorough testing**: 31 automated pytest cases + 4 interactive demonstration scripts
+- **Thorough testing**: 27 automated pytest cases + 3 interactive demonstration scripts
 
 ---
 
@@ -39,7 +39,7 @@ e2e-secure-chat/
 ├── .gitignore
 │
 ├── src/                       Core source code
-│   ├── crypto_utils.py        Shared crypto module (RSA/AES-GCM/HMAC/fingerprint)
+│   ├── crypto_utils.py        Shared crypto module (RSA/AES-GCM/fingerprint)
 │   ├── secure_protocol.py     Secure message envelope (SecureChannel: AEAD + anti-replay)
 │   ├── secure_session.py      Per-peer session mgmt (handshake + fingerprint gate) ★key to wiring it in
 │   ├── net_utils.py           Length-prefixed socket I/O (anti packet-sticking)
@@ -49,11 +49,10 @@ e2e-secure-chat/
 ├── demos/                     Attack/defense demonstrations (terminal output)
 │   ├── defense1_mitm.py       Anti-MITM: public-key fingerprint verification
 │   ├── defense2_replay.py     Anti-replay: sequence number + timestamp + nonce
-│   ├── defense3_hmac.py       HMAC authentication (standalone teaching primitive)
 │   └── defense_all_in_one.py  Integrated protocol demo (AEAD + anti-replay)
 │
 ├── tests/                     Automated tests
-│   ├── test_defenses.py       Defense primitives & SecureChannel (21 cases)
+│   ├── test_defenses.py       Defense primitives & SecureChannel (17 cases)
 │   ├── test_session.py        Handshake/fingerprint/session layer (7 cases)
 │   └── test_server.py         Server duplicate-name check (3 cases)
 │
@@ -79,7 +78,6 @@ Each script runs independently, first showing the attack succeeding, then the de
 ```bash
 python3 demos/defense1_mitm.py        # Anti-MITM
 python3 demos/defense2_replay.py      # Anti-replay
-python3 demos/defense3_hmac.py        # HMAC authentication
 python3 demos/defense_all_in_one.py   # Integrated protocol (AEAD + anti-replay)
 ```
 
@@ -89,7 +87,7 @@ python3 demos/defense_all_in_one.py   # Integrated protocol (AEAD + anti-replay)
 pytest tests/ -v
 ```
 
-Expected output: `31 passed` ✅
+Expected output: `27 passed` ✅
 
 ### 4. Run the encrypted chat (requires a graphical environment)
 
@@ -123,11 +121,6 @@ Together these guarantee the four fundamental security properties — **confiden
 integrity, authenticity, replay resistance** — via fingerprint + AES-GCM(AAD) +
 sequence/timestamp/nonce.
 
-> ℹ️ **About HMAC**: AES-GCM is itself an AEAD and already authenticates the ciphertext,
-> so the protocol no longer computes a separate HMAC (placing `meta` in the AAD authenticates
-> it too). HMAC is kept as a standalone teaching primitive in `crypto_utils` and
-> `demos/defense3_hmac.py`.
->
 > ⚠️ **This is a teaching minimal version**: each pair uses a **single shared session key**
 > and the handshake itself is unsigned, so in theory weaknesses such as "the server reflecting
 > your own message back to you" exist. A production design would add ECDH forward secrecy,
@@ -148,13 +141,12 @@ sequence/timestamp/nonce.
 |------------|-------|------------------|
 | MITM defense | 5 | Fingerprint determinism, uniqueness, detection of key swaps |
 | Replay defense | 5 | First accept, replay reject, expiry reject, out-of-order reject, bounded nonce set |
-| HMAC defense | 4 | Valid pass, tamper reject, forgery reject, wrong-key reject (standalone primitive) |
 | Integrated protocol | 5 | Round-trip, ciphertext tamper, **metadata tamper (AAD)**, forgery reject, sequential |
 | Crypto primitives | 2 | Hybrid encryption round-trip, wrong-private-key failure |
 | Session/handshake | 7 | Shared-key handshake, two-way exchange, replay, fingerprint mismatch, hard gate, key-change reset |
 | Server | 3 | Duplicate-name check (empty/taken/other) |
 
-Total: **31 passed** ✅
+Total: **27 passed** ✅
 
 ---
 

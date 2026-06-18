@@ -23,7 +23,6 @@ import secure_protocol
 from crypto_utils import (
     generate_rsa_keypair, fingerprint,
     encrypt_message, decrypt_message,
-    compute_hmac, verify_hmac,
 )
 from secure_protocol import SecureChannel, derive_keys
 
@@ -160,45 +159,7 @@ class TestReplayDefense:
 
 
 # ═══════════════════════════════════════════════
-# 测试组 3：HMAC 防篡改 / 防伪造（独立教学原语，仍保留于 crypto_utils）
-# ═══════════════════════════════════════════════
-
-class TestHMACDefense:
-
-    def test_valid_hmac_passes(self):
-        """正确的 HMAC 标签应通过验证"""
-        key = os.urandom(32)
-        msg = b"hello"
-        tag = compute_hmac(key, msg)
-        assert verify_hmac(key, msg, tag) is True
-
-    def test_tampered_message_rejected(self):
-        """消息被篡改后，HMAC 验证应失败"""
-        key = os.urandom(32)
-        original = b"transfer to Bob"
-        tag = compute_hmac(key, original)
-
-        tampered = b"transfer to Mallory"
-        assert verify_hmac(key, tampered, tag) is False
-
-    def test_forged_tag_rejected(self):
-        """没有密钥伪造的标签应被拒绝"""
-        key = os.urandom(32)
-        msg = b"fake message"
-        forged_tag = os.urandom(32).hex()
-        assert verify_hmac(key, msg, forged_tag) is False
-
-    def test_wrong_key_rejected(self):
-        """用错误密钥算出的标签应被拒绝"""
-        key1 = os.urandom(32)
-        key2 = os.urandom(32)
-        msg = b"message"
-        tag = compute_hmac(key1, msg)
-        assert verify_hmac(key2, msg, tag) is False
-
-
-# ═══════════════════════════════════════════════
-# 测试组 4：整合协议（端到端，AEAD 版）
+# 测试组 3：整合协议（端到端，AEAD 版）
 # ═══════════════════════════════════════════════
 
 class TestSecureChannel:

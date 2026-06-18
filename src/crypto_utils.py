@@ -2,13 +2,12 @@
 crypto_utils.py — 共享加密工具模块
 ====================================
 把项目里反复用到的加密函数集中在这里，避免每个文件各写一遍。
-包含：RSA 密钥对、公钥指纹、混合加密(RSA+AES)、HMAC 认证。
+包含：RSA 密钥对、公钥指纹、混合加密(RSA+AES)、AES-GCM 直接加解密。
 
 依赖: cryptography
 """
 
-import os       # 用于生成绝对不可预测的真随机数   
-import hmac
+import os       # 用于生成绝对不可预测的真随机数
 import hashlib
 import base64   # 乱码转文本
 
@@ -123,25 +122,7 @@ def decrypt_message(payload: dict, my_private_key) -> str:
 
 
 # ═══════════════════════════════════════════════
-# 四、HMAC 消息认证（保证完整性与真实性，防篡改/伪造）
-# ═══════════════════════════════════════════════
-
-def compute_hmac(key: bytes, message: bytes) -> str:
-    """用共享密钥计算消息的 HMAC-SHA256 标签"""
-    return hmac.new(key, message, hashlib.sha256).hexdigest()
-
-
-def verify_hmac(key: bytes, message: bytes, tag: str) -> bool:
-    """
-    验证 HMAC 标签是否正确。
-    用 hmac.compare_digest 做恒定时间比较，防止时序攻击。
-    """
-    expected = compute_hmac(key, message)
-    return hmac.compare_digest(expected, tag)
-
-
-# ═══════════════════════════════════════════════
-# 五、AES-GCM 直接加解密（已有共享密钥时使用）
+# 四、AES-GCM 直接加解密（已有共享密钥时使用）
 # ═══════════════════════════════════════════════
 
 def aes_encrypt(key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
@@ -177,8 +158,7 @@ if __name__ == '__main__':
     print(f"  混合加密往返: OK ('{decrypted}')")
 
     key = os.urandom(32)
-    tag = compute_hmac(key, b"data")
-    assert verify_hmac(key, b"data", tag), "HMAC 验证失败！"
-    assert not verify_hmac(key, b"tampered", tag), "HMAC 应拒绝篡改！"
-    print("  HMAC 认证: OK")
+    nonce, ct = aes_encrypt(key, b"hello", b"meta")
+    assert aes_decrypt(key, nonce, ct, b"meta") == b"hello", "AES-GCM 直接加解密失败！"
+    print("  AES-GCM 直接加解密: OK")
     print("✅ crypto_utils 全部自测通过")

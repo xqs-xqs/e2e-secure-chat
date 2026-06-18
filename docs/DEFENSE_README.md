@@ -9,7 +9,6 @@
 ```
 defense1_mitm.py        方案1：公钥指纹验证   → 防中间人攻击 (MITM)
 defense2_replay.py      方案2：序列号+时间戳+Nonce → 防重放攻击 (Replay)
-defense3_hmac.py        方案3：HMAC 消息认证  → 防篡改/会话劫持
 defense_all_in_one.py   整合方案：四重防护安全协议（加分项）
 README.md               本说明
 ```
@@ -29,7 +28,6 @@ pip install cryptography
 ```bash
 python3 defense1_mitm.py
 python3 defense2_replay.py
-python3 defense3_hmac.py
 python3 defense_all_in_one.py
 ```
 
@@ -37,13 +35,12 @@ python3 defense_all_in_one.py
 
 ---
 
-## 三个方案速览
+## 两个方案速览
 
 | 方案 | 攻击 | 防御核心 | 工业界对应 |
 |------|------|----------|-----------|
 | 1 | 中间人 (MITM)：偷换公钥窃听 | SHA-256 公钥**指纹**，带外核对 | Signal安全码、SSH fingerprint、HTTPS证书 |
 | 2 | 重放 (Replay)：复读截获的密文 | **序列号** + **时间戳** + **Nonce** | TLS序列号、Kerberos时间戳、API nonce |
-| 3 | 会话劫持：篡改/伪造消息 | **HMAC** 认证标签（需共享密钥） | TLS的MAC、IPsec、JWT签名 |
 
 ---
 
@@ -69,14 +66,6 @@ python3 defense_all_in_one.py
 **关键代码**：整合协议里由 `SecureChannel.open()` 依次检查这三项（本演示脚本内为
 独立实现的 `Receiver.accept()`）。
 
-### 方案 3：HMAC 防篡改
-
-**问题**：加密保证"看不懂"，但不保证"没被改"。攻击者可能翻转密文比特来破坏内容，或伪造假消息。
-
-**解法**：发送方用**双方共享的密钥**给消息算一个认证标签 (HMAC)，附在消息后。接收方用同样密钥重算并比对。攻击者没有密钥，算不出正确标签，篡改和伪造都会被发现。
-
-**关键点**：用 `hmac.compare_digest()` 做恒定时间比较，防止时序攻击。
-
 ### 整合方案：完整安全协议
 
 把这些防护整合成一个 `SecureChannel` 类，同时保证：
@@ -84,10 +73,6 @@ python3 defense_all_in_one.py
 - **完整性**（AES-GCM(AEAD)，把 meta 放进 `associated_data` 一并认证）
 - **真实性**（AES-GCM 认证 + 公钥指纹核对）
 - **抗重放**（序列号 + 时间戳 + Nonce，nonce 集合按窗口裁剪、有界）
-
-> 注意：AES-GCM 本身是 AEAD，已认证密文，所以**整合协议不再单独算 HMAC**——把
-> meta 放进 AAD 即可一并认证（参考 TLS 1.3）。HMAC 作为独立教学原语仍保留在
-> `crypto_utils` 与本目录的 `defense3_hmac.py`（即上面的“方案 3”）。
 
 并且通过 `secure_session.py` 的**握手 + 指纹硬门禁**真正接进了聊天程序
 （`client.py`/`server.py`）。这正是 TLS / Signal / IPsec 等真实协议的核心设计逻辑。
