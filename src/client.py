@@ -346,7 +346,7 @@ class ChatApp(tk.Tk):
             self._redraw_users()
             self._refresh_fp_panel()
 
-        elif mtype in ("handshake", "chat"):
+        elif mtype in ("handshake", "handshake_ack", "chat"):
             self._render_session_result(self.sessions.handle_message(msg))
 
     # ── 发送消息 ────────────────────────────────
@@ -476,7 +476,7 @@ class ChatApp(tk.Tk):
         sess = self.sessions.get(name)
         if sess is None or sess.verified:
             return
-        sess.mark_verified()   # 可能因处理 pending 当场建会话
+        sess.mark_verified()   # 可能因处理 pending 当场建会话（响应方收到过握手）
         if sess.is_initiator():
             try:
                 send_msg(self.sock, json.dumps(sess.start_handshake()).encode())
@@ -484,6 +484,12 @@ class ChatApp(tk.Tk):
             except Exception as e:
                 self._log_system(f"⚠️ 与 {name} 发起握手失败：{e}")
         elif sess.established:
+            # 响应方因 pending 握手当场建立了会话 → 回复 ack 给发起方
+            ack = {"type": "handshake_ack", "from": self.my_name, "to": name}
+            try:
+                send_msg(self.sock, json.dumps(ack).encode())
+            except Exception:
+                pass
             self._log_system(f"🔒 与 {name} 的安全会话已建立")
         else:
             self._log_system(f"✅ 已验证 {name}，等待对方发起安全会话…")
@@ -496,6 +502,12 @@ class ChatApp(tk.Tk):
         if kind == "handshake":
             _, peer, status = result
             if status == "established":
+                # 响应方会话建立成功 → 回复 ack 给发起方
+                ack = {"type": "handshake_ack", "from": self.my_name, "to": peer}
+                try:
+                    send_msg(self.sock, json.dumps(ack).encode())
+                except Exception:
+                    pass
                 self._log_system(f"🔒 与 {peer} 的安全会话已建立")
                 self._redraw_users()
                 self._refresh_fp_panel()
@@ -504,6 +516,12 @@ class ChatApp(tk.Tk):
                 self._redraw_users()
             elif status == "unknown_peer":
                 self._log_system(f"⚠️ 收到未知用户 {peer} 的握手，已忽略")
+        elif kind == "handshake_ack":
+            _, peer, status = result
+            if status == "established":
+                self._log_system(f"🔒 与 {peer} 的安全会话已建立")
+                self._redraw_users()
+                self._refresh_fp_panel()
         elif kind == "chat":
             _, peer, ok, payload = result
             if ok:

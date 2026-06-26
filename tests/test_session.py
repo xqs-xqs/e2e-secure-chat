@@ -28,11 +28,15 @@ def make_pair():
 
 
 def do_handshake(alice, bob):
-    """完成 alice(字典序较小=发起方)→bob 的握手（双方都先核对）。"""
+    """完成 alice(字典序较小=发起方)→bob 的握手 + ack（双方都先核对）。"""
     alice.get("bob").mark_verified()
     bob.get("alice").mark_verified()
     hs = alice.get("bob").start_handshake()
-    return bob.handle_message(hs)
+    tag = bob.handle_message(hs)
+    # 响应方建立后回 ack → 发起方也建立
+    ack = {"type": "handshake_ack", "from": "bob", "to": "alice"}
+    alice.handle_message(ack)
+    return tag
 
 
 # ── 1. 握手建立同一把共享密钥 ──
@@ -101,6 +105,25 @@ def test_pending_handshake_processed_only_after_verify():
     # bob 核对后 → 立即建立（钉死：先置 verified 再处理 pending）
     bob.get("alice").mark_verified()
     assert bob.get("alice").established is True
+
+
+# ── 6. 发起方在收到 ack 前不应 established ──
+def test_initiator_not_established_before_ack():
+    alice, bob, _, _ = make_pair()
+    alice.get("bob").mark_verified()
+    bob.get("alice").mark_verified()
+
+    hs = alice.get("bob").start_handshake()
+    assert alice.get("bob").established is False    # 发出握手但未收到 ack
+
+    bob.handle_message(hs)                          # bob 建立了
+    assert bob.get("alice").established is True
+
+    # alice 收到 ack 后才 established
+    ack = {"type": "handshake_ack", "from": "bob", "to": "alice"}
+    tag = alice.handle_message(ack)
+    assert tag == ("handshake_ack", "bob", "established")
+    assert alice.get("bob").established is True
 
 
 # ── 6. 未建立会话不能发送 ──

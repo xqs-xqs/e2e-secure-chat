@@ -68,15 +68,15 @@ class PeerSession:
     # ── 握手 ──
     def start_handshake(self) -> dict:
         """
-        发起方：生成会话密钥、建好自己这端的 SecureChannel，返回要发给对端的
-        handshake 消息（密钥用对端 RSA 公钥加密）。要求已 verified；幂等。
+        发起方：生成会话密钥，返回要发给对端的 handshake 消息（密钥用对端 RSA
+        公钥加密）。要求已 verified；幂等。
+        注意：发起方此时**不**标记 established，需等对端回复 handshake_ack 后
+        才建 SecureChannel，确保双方状态同步。
         """
         if not self.verified:
             raise RuntimeError("必须先核对指纹再发起握手")
-        if not self.established:
+        if self._session_key is None:
             self._session_key = os.urandom(32)
-            self.channel = SecureChannel(self._session_key)
-            self.established = True
         payload = encrypt_message(
             base64.b64encode(self._session_key).decode(), self.peer_pubkey
         )
@@ -90,7 +90,7 @@ class PeerSession:
     def on_handshake(self, msg) -> str:
         """
         响应方：收到握手。硬门禁——未核对则暂存为 pending、不建会话；已核对
-        则解出会话密钥、建 SecureChannel。返回 'need_verify' / 'established'。
+        则解出会话密钥、建 SecureChannel、返回 'established'（需回复 ack）。
         """
         if not self.verified:
             self.pending = msg
@@ -99,6 +99,18 @@ class PeerSession:
         self._session_key = base64.b64decode(b64key)
         self.channel = SecureChannel(self._session_key)
         self.established = True
+        return "established"
+
+    def on_handshake_ack(self) -> str:
+        """
+        发起方：收到对端的 handshake_ack，确认对端已建好通道。
+        此时才建 SecureChannel 并标记 established。
+        """
+        if self._session_key is None:
+            return "no_pending_handshake"
+        if not self.established:
+            self.channel = SecureChannel(self._session_key)
+            self.established = True
         return "established"
 
     # ── 收发（要求会话已建立）──
@@ -159,8 +171,9 @@ class SessionManager:
 
     def handle_message(self, msg):
         """
-        客户端对每条 handshake/chat 调用。返回标签元组供 GUI 渲染：
+        客户端对每条 handshake/handshake_ack/chat 调用。返回标签元组供 GUI 渲染：
           ("handshake", peer, status)   status ∈ {need_verify, established, unknown_peer}
+          ("handshake_ack", peer, status)  status ∈ {established, no_pending_handshake, unknown_peer}
           ("chat", peer, ok, text_or_reason)
           ("ignored", peer, None)
         """
@@ -171,7 +184,14 @@ class SessionManager:
         if mtype == "handshake":
             if sess is None:
                 return ("handshake", peer, "unknown_peer")
-            return ("handshake", peer, sess.on_handshake(msg))
+            status = sess.on_handshake(msg)
+            # 响应方建立成功后，需要给发起方发 ack（由调用方处理）
+            return ("handshake", peer, status)
+
+        if mtype == "handshake_ack":
+            if sess is None:
+                return ("handshake_ack", peer, "unknown_peer")
+            return ("handshake_ack", peer, sess.on_handshake_ack())
 
         if mtype == "chat":
             if sess is None or not sess.established:
@@ -215,9 +235,16 @@ if __name__ == '__main__':
 
     # alice 是发起方（"alice" < "bob"）
     hs = alice.get("bob").start_handshake()
+    assert not alice.get("bob").established, "发起方发出握手后不应立刻 established"
     tag = bob.handle_message(hs)
     assert tag == ("handshake", "alice", "established"), tag
-    assert alice.get("bob").established and bob.get("alice").established
+    assert bob.get("alice").established
+
+    # bob 回复 ack → alice 收到后才 established
+    ack = {"type": "handshake_ack", "from": "bob", "to": "alice"}
+    tag2 = alice.handle_message(ack)
+    assert tag2 == ("handshake_ack", "bob", "established"), tag2
+    assert alice.get("bob").established
 
     # 双向收发
     chat = {"type": "chat", "from": "alice", "to": "bob",

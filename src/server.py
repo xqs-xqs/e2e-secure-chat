@@ -120,8 +120,8 @@ def handle_client(conn: socket.socket, addr):
                 break
             msg = json.loads(raw.decode())
 
-            # 服务器只看 type 和 to，不看加密内容（E2E 固有边界）；定向转发 chat 与 handshake
-            if msg.get("type") in ("chat", "handshake"):
+            # 服务器只看 type 和 to，不看加密内容（E2E 固有边界）；定向转发 chat、handshake 与 handshake_ack
+            if msg.get("type") in ("chat", "handshake", "handshake_ack"):
                 target_name = msg.get("to")          # 点对点目标，不存在 to 标签则为 None（群聊）
                 # 找到目标连接并单独发送，或广播（群聊）
                 with clients_lock:
